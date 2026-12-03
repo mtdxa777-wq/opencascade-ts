@@ -60,7 +60,9 @@ Handle(HLRBRep_Algo) runHlr(const OccShape& shape, const gp_Ax2& frame) {
 }
 
 void writeVector(std::ostringstream& out, const gp_Dir& vector) {
-  out << '[' << vector.X() << ',' << vector.Y() << ',' << vector.Z() << ']';
+  // +0.0 gives both directions of an aligned view the same zero encoding.
+  out << '[' << (vector.X() + 0.0) << ',' << (vector.Y() + 0.0) << ','
+      << (vector.Z() + 0.0) << ']';
 }
 
 void writeProjection(std::ostringstream& out, const gp_Vec& vector, const gp_Ax2& frame) {
