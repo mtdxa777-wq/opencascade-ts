@@ -281,6 +281,13 @@ export interface OccWasmModule extends RawBindings {
     upX: number, upY: number, upZ: number,
     deflection: number,
   ): WasmHlrData;
+  /** JSON: HiddenCurveResult. Missing on WASM builds predating this binding. */
+  hiddenCurves?(
+    s: WasmShape,
+    dirX: number, dirY: number, dirZ: number,
+    upX: number, upY: number, upZ: number,
+    deflection: number,
+  ): string;
 
   readStep(ptr: number, length: number, unit: string): WasmShape;
   readBrep(ptr: number, length: number): WasmShape;

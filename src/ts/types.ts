@@ -376,3 +376,37 @@ export interface HiddenLineResult {
   readonly xAxis: Vec3;
   readonly yAxis: Vec3;
 }
+
+export type HlrPoint2 = readonly [number, number];
+
+/**
+ * A classified CAD conic span in the view plane. Evaluate
+ * center + cosine·cos(t) + sine·sin(t) from start to end (radians).
+ * The vectors include scale and direction. A projected circle may be an
+ * ellipse or a line. Angles are unwrapped, including full turns and seams.
+ */
+export interface HlrConicSpan {
+  readonly kind: "circle" | "ellipse";
+  readonly center: HlrPoint2;
+  readonly cosine: HlrPoint2;
+  readonly sine: HlrPoint2;
+  readonly start: number;
+  readonly end: number;
+}
+
+export type HlrCurveSpan = HlrConicSpan | {
+  readonly kind: "line";
+  readonly points: readonly [HlrPoint2, HlrPoint2];
+} | {
+  readonly kind: "polyline";
+  /** A CAD curve sampled before projection, or a preprojected OCCT silhouette. */
+  readonly source: "sampled-cad" | "legacy-outline";
+  readonly points: readonly HlrPoint2[];
+};
+
+export interface HiddenCurveResult {
+  readonly visible: readonly HlrCurveSpan[];
+  readonly hidden: readonly HlrCurveSpan[];
+  readonly xAxis: Vec3;
+  readonly yAxis: Vec3;
+}

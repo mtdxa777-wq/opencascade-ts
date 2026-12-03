@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "occ.h"
@@ -29,3 +30,8 @@ HlrData computeHiddenLines(const OccShape& shape,
                            double dirX, double dirY, double dirZ,
                            double upX, double upY, double upZ,
                            double deflection);
+
+std::string computeHiddenCurves(const OccShape& shape,
+                                double dirX, double dirY, double dirZ,
+                                double upX, double upY, double upZ,
+                                double deflection);

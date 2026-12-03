@@ -446,6 +446,16 @@ HlrData hiddenLinesWrap(const OccShape& shape,
       HlrData());
 }
 
+std::string hiddenCurvesWrap(const OccShape& shape,
+                             double dirX, double dirY, double dirZ,
+                             double upX, double upY, double upZ,
+                             double deflection) {
+  return guarded(
+      "hiddenCurves",
+      [&] { return computeHiddenCurves(shape, dirX, dirY, dirZ, upX, upY, upZ, deflection); },
+      std::string());
+}
+
 OccShape readStepWrap(unsigned int ptr, int length, const std::string& unit) {
   return guarded("readStep: STEP import failed", [&] { return readStepBytes(ptr, length, unit); }, OccShape());
 }
@@ -626,6 +636,7 @@ EMSCRIPTEN_BINDINGS(opencascade_ts) {
 
   function("tessellate", &tessellateWrap);
   function("hiddenLines", &hiddenLinesWrap);
+  function("hiddenCurves", &hiddenCurvesWrap);
 
   function("readStep", &readStepWrap);
   function("readBrep", &readBrepWrap);

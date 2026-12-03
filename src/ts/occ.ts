@@ -36,6 +36,7 @@ import type {
   EllipseOptions,
   HealOptions,
   HelixOptions,
+  HiddenCurveResult,
   HiddenLineOptions,
   HiddenLineResult,
   InterpolateOptions,
@@ -1413,6 +1414,19 @@ export class OccSession {
     } finally {
       raw.delete();
     }
+  }
+
+  /** Orthographic HLR spans with double-precision conic geometry and native intervals. */
+  hiddenCurves(shape: OccShape, options: HiddenLineOptions): HiddenCurveResult {
+    if (!this.module.hiddenCurves) {
+      throw new Error("hiddenCurves: this WASM build lacks exact HLR; use hiddenLines or load an updated JS/WASM pair");
+    }
+    const [dx, dy, dz] = options.direction;
+    const [ux, uy, uz] = options.up ?? [0, 0, 1];
+    const deflection = options.deflection ?? DEFAULT_LINEAR_DEFLECTION;
+    const result = this.module.hiddenCurves(shape.raw, dx, dy, dz, ux, uy, uz, deflection);
+    this.throwIfError();
+    return JSON.parse(result) as HiddenCurveResult;
   }
 
   // --- lifetime ------------------------------------------------------------------

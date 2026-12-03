@@ -1,0 +1,122 @@
+name: Build exact HLR candidate
+on:
+  push:
+    branches: [hlr-exact-curves]
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_SHA: 22da0ceb731f171f791813159072dc26552c3e61
+  OCCT_SHA: a016080bf6738d6aeae020badee4e888ad1540a5
+  BUILD_IMAGE: opencascade-ts/occt-wasm:7.9.3
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Check out candidate and its fixed upstream ancestor
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: upstream
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: upstream/package-lock.json
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Record source and runner provenance
+        shell: bash
+        run: |
+          mkdir candidate-output
+          {
+            test "$(git -C upstream rev-parse HEAD)" = "$GITHUB_SHA"
+            git -C upstream merge-base --is-ancestor "$UPSTREAM_SHA" HEAD
+            test -z "$(git -C upstream status --porcelain)"
+            printf 'source_commit=%s\nupstream_commit=%s\nocct_commit=%s\nocct_version=7.9.3\n' "$GITHUB_SHA" "$UPSTREAM_SHA" "$OCCT_SHA"
+            printf 'run=%s attempt=%s runner_image=%s runner_image_version=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ImageOS" "$ImageVersion"
+            git ls-remote https://github.com/Open-Cascade-SAS/OCCT.git 'refs/tags/V7_9_3^{}' |
+              awk -v expected="$OCCT_SHA" '$1 == expected { print; found = 1 } END { exit !found }'
+            test "$(node -p 'require("./upstream/package.json").version')" = '2.0.0'
+            node --version
+            npm --version
+            uname -a
+            docker version
+            docker buildx version
+            sha256sum upstream/package-lock.json upstream/etc/docker/Dockerfile upstream/src/cpp/build-glue.sh
+            docker buildx imagetools inspect emscripten/emsdk:3.1.74
+          } 2>&1 | tee candidate-output/toolchain.log
+
+      - name: Build upstream OCCT static library image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./upstream
+          file: ./upstream/etc/docker/Dockerfile
+          build-args: OCCT_VERSION=7.9.3
+          tags: opencascade-ts/occt-wasm:7.9.3
+          load: true
+          push: false
+          cache-from: type=gha,scope=occt-7-9-3-hlr
+          cache-to: type=gha,scope=occt-7-9-3-hlr,mode=max
+
+      - name: Record toolchain versions and link candidate glue
+        shell: bash
+        run: |
+          mkdir -p upstream/dist/wasm
+          {
+            docker image inspect "$BUILD_IMAGE" --format '{{.Id}}'
+            docker run --rm "$BUILD_IMAGE" bash -ec '
+              emcc --version
+              cmake --version
+              ninja --version
+              pip3 show libclang
+              dpkg-query -W ca-certificates curl ninja-build
+              header=/opt/occt/include/opencascade/Standard_Version.hxx
+              test -f "$header" || header=/opt/occt/include/Standard_Version.hxx
+              grep -E "^#define[[:space:]]+OCC_VERSION_(MAJOR|MINOR|MAINTENANCE)[[:space:]]" "$header"
+            '
+          } 2>&1 | tee -a candidate-output/toolchain.log
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/upstream/src/cpp:/src:ro" \
+            -v "$GITHUB_WORKSPACE/upstream/dist/wasm:/out" \
+            "$BUILD_IMAGE" bash /src/build-glue.sh 2>&1 | tee candidate-output/link.log
+          test -s upstream/dist/wasm/occtjs.js
+          test -s upstream/dist/wasm/occtjs.wasm
+          cp upstream/dist/wasm/occtjs.js upstream/dist/wasm/occtjs.wasm candidate-output/
+          printf '{"type":"module"}\n' > candidate-output/package.json
+          (cd candidate-output && sha256sum occtjs.js occtjs.wasm > SHA256SUMS)
+
+      - name: Run kernel regression and exact HLR tests
+        working-directory: upstream
+        shell: bash
+        run: |
+          npm ci 2>&1 | tee ../candidate-output/npm-ci.log
+          npm run build 2>&1 | tee ../candidate-output/ts-build.log
+          npm test -- --reporter=default --reporter=json \
+            --outputFile.json="$GITHUB_WORKSPACE/candidate-output/test-results.json" \
+            2>&1 | tee ../candidate-output/test.log
+          node --input-type=module <<'NODE' | tee ../candidate-output/kernel-integration-summary.log
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const report = JSON.parse(fs.readFileSync('../candidate-output/test-results.json', 'utf8'));
+          const integration = report.testResults.find(suite => suite.name.endsWith('/tests/integration.test.ts'));
+          const passed = integration?.assertionResults.filter(test => test.status === 'passed').length ?? 0;
+          assert(report.success && passed >= 91, 'Kernel integration tests must actually run and pass');
+          console.log('Kernel integration tests passed: ' + passed);
+          NODE
+          git diff --exit-code
+
+      - name: Retain the matching pair and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: occt-wasm-hlr-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate-output/
+          if-no-files-found: error
+          retention-days: 30

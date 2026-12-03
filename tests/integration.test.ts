@@ -2,6 +2,7 @@ import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 
 import { OccSession } from "../src/ts/occ.js";
 import { computeVertexNormals } from "../src/ts/mesh-utils.js";
+import type { HlrConicSpan, HlrCurveSpan } from "../src/ts/types.js";
 import { describeWasm } from "./wasm-available.js";
 
 // OCCT's Bnd_Box pads results by a ~1e-7 tolerance; exact equality lies.
@@ -14,6 +15,18 @@ function expectVec3Close(actual: readonly number[], expected: readonly number[])
 /** Translation-only placement as 12 row-major 3×4 numbers. */
 function TRS(tx: number, ty: number, tz: number): number[] {
   return [1, 0, 0, tx, 0, 1, 0, ty, 0, 0, 1, tz];
+}
+
+function conics(spans: readonly HlrCurveSpan[]): HlrConicSpan[] {
+  return spans.filter((span): span is HlrConicSpan =>
+    span.kind === "circle" || span.kind === "ellipse");
+}
+
+function conicPoint(span: HlrConicSpan, t: number): [number, number] {
+  return [
+    span.center[0] + span.cosine[0] * Math.cos(t) + span.sine[0] * Math.sin(t),
+    span.center[1] + span.cosine[1] * Math.cos(t) + span.sine[1] * Math.sin(t),
+  ];
 }
 
 describeWasm("opencascade-ts kernel (wasm integration)", () => {
@@ -1118,6 +1131,105 @@ describeWasm("opencascade-ts kernel (wasm integration)", () => {
       a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
     expect(dot(top.xAxis, top.yAxis)).toBeCloseTo(0, 6);
     expect(Math.abs(dot(top.xAxis, [0, 0, 1]))).toBeCloseTo(0, 6);
+  });
+
+  it("projects translated tilted ellipses in double precision, including the reverse view", () => {
+    const center = 1000.000017;
+    const tilted = occ.rotate(occ.makeEllipse(12, 5), [1, 0, 0], 30);
+    const shape = occ.translate(tilted, [center, -2, 4]);
+    const minor = 5 * Math.sqrt(3) / 2;
+    let worst = 0;
+    for (const sign of [1, -1]) {
+      const view = occ.hiddenCurves(shape, { direction: [0, 0, sign * 3], up: [1, 0, 0] });
+      expect(view.xAxis).toEqual([1, 0, 0]);
+      expect(view.yAxis.map((component) => component || 0)).toEqual([0, sign, 0]);
+      expect(view.hidden).toHaveLength(0);
+      const curves = conics(view.visible);
+      expect(curves).toHaveLength(1);
+      const arc = curves[0]!;
+      expect(arc.kind).toBe("ellipse");
+      expect(arc.end - arc.start).toBeCloseTo(2 * Math.PI, 10);
+      for (let i = 0; i <= 360; ++i) {
+        const t = arc.start + (arc.end - arc.start) * i / 360;
+        const [x, y] = conicPoint(arc, t);
+        const dx = x - (center + 12 * Math.cos(t));
+        const dy = y - sign * (-2 + minor * Math.sin(t));
+        worst = Math.max(worst, Math.hypot(dx, dy));
+      }
+    }
+    console.info("Exact HLR tilted ellipse pointwise max (mm):", worst);
+    expect(worst).toBeLessThanOrEqual(1e-9);
+  });
+
+  it("retains circles and arc endpoints across the periodic seam", () => {
+    const view = { direction: [0, 0, 1], up: [1, 0, 0] } as const;
+    const circle = occ.hiddenCurves(occ.makeCircle(12), view);
+    expect(conics(circle.visible)).toHaveLength(1);
+    const [whole] = conics(circle.visible);
+    expect(whole!.kind).toBe("circle");
+    expect(whole!.end - whole!.start).toBeCloseTo(2 * Math.PI, 10);
+
+    const options = { startDegrees: 330, endDegrees: 390 };
+    const shapes = [occ.makeArc(12, options), occ.makeEllipseArc(12, 5, options)];
+    let worst = 0;
+    for (const [index, shape] of shapes.entries()) {
+      const result = occ.hiddenCurves(shape, view);
+      const curves = conics(result.visible);
+      expect(curves).toHaveLength(1);
+      const arc = curves[0]!;
+      expect(arc.kind).toBe(index === 0 ? "circle" : "ellipse");
+      expect(arc.end - arc.start).toBeCloseTo(Math.PI / 3, 10);
+      const minor = index === 0 ? 12 : 5;
+      const endpoints = [arc.start, arc.end].map((t) => conicPoint(arc, t));
+      for (const [i, [x, y]] of endpoints.entries()) {
+        worst = Math.max(worst, Math.hypot(x - 6 * Math.sqrt(3), y - (i === 0 ? -minor : minor) / 2));
+      }
+    }
+    console.info("Exact HLR periodic arc endpoint max (mm):", worst);
+    expect(worst).toBeLessThanOrEqual(1e-9);
+  });
+
+  it("keeps the classified spans of a partly occluded tilted ellipse", () => {
+    const wire = occ.rotate(occ.makeEllipse(12, 5), [1, 0, 0], 30);
+    // This box covers only x < 0 from the +Z view. Its back face is in
+    // front of the entire ellipse, even at the maximum z of +2.5.
+    const screen = occ.translate(occ.makeBox(20, 40, 2), [-20, -20, 3]);
+    const result = occ.hiddenCurves(occ.compound([wire, screen]), {
+      direction: [0, 0, 1], up: [1, 0, 0],
+    });
+    const visible = conics(result.visible);
+    const hidden = conics(result.hidden);
+    expect(visible.length).toBeGreaterThanOrEqual(2);
+    expect(hidden.length).toBeGreaterThanOrEqual(1);
+    const bound = 5 * Math.sqrt(3) / 2;
+    let worst = 0;
+    for (const [spans, sign] of [[visible, 1], [hidden, -1]] as const) {
+      expect(spans.reduce((sum, span) => sum + span.end - span.start, 0))
+        .toBeCloseTo(Math.PI, 4);
+      const endpoints = spans.flatMap((span) => [conicPoint(span, span.start), conicPoint(span, span.end)]);
+      for (const y of [-bound, bound]) {
+        worst = Math.max(worst, Math.min(...endpoints.map(([x, py]) => Math.hypot(x, py - y))));
+      }
+      for (const span of spans) {
+        for (let i = 1; i < 20; ++i) {
+          const [x] = conicPoint(span, span.start + (span.end - span.start) * i / 20);
+          expect(sign * x).toBeGreaterThanOrEqual(-0.001);
+        }
+      }
+    }
+    console.info("Exact HLR occlusion boundary max (mm):", worst);
+    expect(worst).toBeLessThanOrEqual(0.001);
+  });
+
+  it("keeps the exact HLR optional and reports invalid view input", () => {
+    const box = occ.makeBox(10, 10, 5);
+    expect(() => occ.hiddenCurves(box, { direction: [0, 0, 0] })).toThrow(/hiddenCurves.*finite view/);
+    const view = { direction: [0, 0, 1], up: [1, 0, 0] } as const;
+    const exact = occ.hiddenCurves(box, view);
+    const legacy = occ.hiddenLines(box, view);
+    expect(exact.visible).toHaveLength(legacy.visible.length / 6);
+    expect(exact.hidden).toHaveLength(legacy.hidden.length / 6);
+    expect(exact.visible.every((span) => span.kind === "line")).toBe(true);
   });
 
   it("describes faces and edges with analytic parameters", () => {
